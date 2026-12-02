@@ -4,6 +4,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { clearTokens, setTokens, SESSION_MARKER_KEY } from '@/lib/auth'
 import { AppQueryProvider } from '../queryPersist'
 import { queryClient } from '../queryClient'
+import { queryKeys } from '../queryKeys'
 import { QUERY_STORAGE_KEY } from '../queryStorage'
 import { AuthProvider } from '@/sections/auth/AuthContext'
 import { useAuth } from '@/sections/auth/useAuth'
@@ -118,6 +119,30 @@ describe('query persistence', () => {
     // The catalog is cached in memory and deliberately not on disk: a persisted
     // list never refetches, so a row deleted elsewhere would render forever.
     expect(serialised).not.toContain('Tienda de Ana')
+  })
+
+  it('never persists the account membership', async () => {
+    // The item cap is held back for the same reason the owner's catalog is:
+    // nothing gates it, so an allowance changed server-side — or on another
+    // device — would render here forever. One read per cold start is the cost.
+    await bootAndPersist()
+    await screen.findByText('Catálogo: Tienda de Ana')
+
+    // The write is throttled (200ms), so the blob has to be observed actually
+    // changing — asserting straight after the cache write would poll the
+    // previous blob and pass however the allowlist is configured.
+    const before = readBlob()!.timestamp
+
+    act(() => {
+      queryClient.setQueryData(queryKeys.membership(), {
+        membershipType: 'early-tester',
+        broadcastAvailabilityCooldown: null,
+        maxItems: 75,
+      })
+    })
+
+    await waitFor(() => expect(readBlob()!.timestamp).toBeGreaterThan(before))
+    expect(JSON.stringify(readBlob())).not.toContain('membership')
   })
 
   /* --- The prize: a cold start that paints from disk ---------------------- */

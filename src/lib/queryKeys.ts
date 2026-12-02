@@ -20,6 +20,23 @@ export const queryKeys = {
   catalogItems: (catalogId: string) => ['catalog', catalogId, 'items'] as const,
   /** The viewer's own subscription rows. Owner-owned: only this client writes them. */
   subscriptions: () => ['subscriptions'] as const,
+  /**
+   * The authenticated account's entitlements — today, the item cap behind
+   * `GET /membership`.
+   *
+   * It earns a key on the same terms `profile` does: account-scoped, read on a
+   * screen the owner returns to, and changed by exactly one thing this client
+   * does — redeeming a promo code. So the defaults in `queryClient.ts` are
+   * right, and the redeem writes the fresh row back with `setQueryData` rather
+   * than invalidating. (`POST /promo/redeem` does not answer with the new cap,
+   * so that write is a second `fetchMembership`, not the mutation's response —
+   * the one place in the app where it has to be.)
+   *
+   * **Never persisted.** Nothing gates it, exactly like the owner's own catalog
+   * and for the same reason: an allowance changed server-side would render here
+   * forever. One read per cold start is the whole cost.
+   */
+  membership: () => ['membership'] as const,
 
   /* --- Someone else's shop ------------------------------------------------
    *
