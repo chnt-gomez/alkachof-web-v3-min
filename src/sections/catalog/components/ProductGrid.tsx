@@ -7,29 +7,42 @@ import { ItemTypeChip } from '@/components/ItemTypeChip'
 import { useEditCatalog } from '../context/EditCatalogContext'
 import { ItemFormDialog } from './ItemFormDialog'
 import { DeleteItemConfirm } from './DeleteItemConfirm'
-import { MAX_CATALOG_ITEMS, remainingCatalogSlots } from '@/lib/catalogLimits'
+import { remainingCatalogSlots } from '@/lib/catalogLimits'
 import type { Item } from '@/sections/publicCatalog/actions/fetchCatalogItems'
 import { resolveMediaUrl } from '@/lib/mediaUrl'
 import { ItemImage } from '@/components/ItemImage'
 
 export function ProductGrid() {
-  const { catalog, items, createItem, updateItem, deleteItem } = useEditCatalog()
+  const { catalog, items, itemLimit, isAtItemLimit, createItem, updateItem, deleteItem } =
+    useEditCatalog()
   const [editingItem, setEditingItem] = useState<Item | null>(null)
   const [addingProduct, setAddingProduct] = useState(false)
   const [deletingItem, setDeletingItem] = useState<Item | null>(null)
 
   /**
    * Whether the catalog has run out of room. The server is what enforces the cap
-   * — it refuses the 26th item — so this only buys the seller the explanation,
-   * which is why it is a line of copy and not a disabled button.
+   * — it refuses the item past it — so this only buys the seller the
+   * explanation, which is why it is a line of copy and not a disabled button.
+   *
+   * It comes from the context rather than being recomputed here: the cap is a
+   * per-account number now, and two places deriving it is how they disagree.
    */
-  const catalogFull = remainingCatalogSlots(items.length) === 0
+  const catalogFull = isAtItemLimit
+  const freeSlots = remainingCatalogSlots(items.length, itemLimit)
 
   return (
     <>
       <div className="flex flex-wrap items-center justify-between gap-2">
+        {/*
+          The denominator appears only once the membership answers. While
+          `itemLimit` is null the seller sees their plain count — never a
+          guessed 25, which would read as authoritative and be wrong for
+          exactly the sellers who redeemed a code.
+        */}
         <p className="text-sm font-semibold text-muted-foreground">
-          {items.length} {items.length === 1 ? 'artículo' : 'artículos'}
+          {items.length}
+          {itemLimit !== null && ` / ${itemLimit}`}{' '}
+          {items.length === 1 ? 'artículo' : 'artículos'}
         </p>
         <Button size="sm" onClick={() => setAddingProduct(true)}>
           <Plus size={14} className="mr-1" />
@@ -37,8 +50,8 @@ export function ProductGrid() {
         </Button>
         {catalogFull && (
           <p className="w-full text-right text-xs text-muted-foreground">
-            Tu catálogo llegó al máximo de {MAX_CATALOG_ITEMS} artículos. Elimina alguno para
-            agregar más.
+            Tu catálogo llegó al máximo de {itemLimit} artículos. Elimina alguno para agregar
+            más.
           </p>
         )}
       </div>
@@ -103,11 +116,11 @@ export function ProductGrid() {
         </ul>
       )}
 
-      {items.length > 0 && remainingCatalogSlots(items.length) > 0 && (
+      {items.length > 0 && freeSlots > 0 && (
         <div className="flex flex-col gap-2">
           <ul className="flex flex-col gap-2">
             {Array.from(
-              { length: Math.min(remainingCatalogSlots(items.length), 4) },
+              { length: Math.min(freeSlots, 4) },
               (_, i) => (
                 <li key={`casilla-${i}`}>
                   <button
@@ -126,7 +139,7 @@ export function ProductGrid() {
             )}
           </ul>
           <p className="folio uppercase">
-            Quedan {remainingCatalogSlots(items.length)} de {MAX_CATALOG_ITEMS} casillas
+            Quedan {freeSlots} de {itemLimit} casillas
           </p>
         </div>
       )}

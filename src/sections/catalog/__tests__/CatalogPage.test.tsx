@@ -20,6 +20,9 @@ vi.mock('../actions/broadcastCatalog')
 vi.mock('../actions/uploadCatalogImage')
 vi.mock('../actions/deleteCatalogImage')
 vi.mock('@/sections/publicCatalog/actions/fetchCatalogLocation')
+// The item cap is per-account and read from the server now, so the editor
+// cannot render its counter without this. Left unmocked it reaches the network.
+vi.mock('@/sections/auth/actions/fetchMembership')
 // Only the network call is mocked. `isMissingLocationError` stays real, so the
 // 409-means-"add a location" mapping is exercised rather than asserted twice.
 vi.mock('../actions/setCatalogDiscoverable', async (importOriginal) => ({
@@ -46,6 +49,7 @@ vi.mock('@/sections/publicCatalog/actions/fetchCatalogQuestions')
 
 import { fetchMyCatalog } from '@/sections/catalogs/actions/fetchMyCatalog'
 import { fetchCatalogLocation } from '@/sections/publicCatalog/actions/fetchCatalogLocation'
+import { fetchMembership } from '@/sections/auth/actions/fetchMembership'
 import { fetchCatalogQuestions } from '@/sections/publicCatalog/actions/fetchCatalogQuestions'
 import { fetchCatalogItems } from '../actions/fetchCatalogItems'
 import { updateCatalog } from '../actions/updateCatalog'
@@ -138,6 +142,11 @@ beforeEach(() => {
   vi.mocked(fetchMyCatalog).mockResolvedValue(mockCatalog)
   vi.mocked(fetchCatalogItems).mockResolvedValue(mockItems)
   vi.mocked(fetchCatalogLocation).mockResolvedValue(null)
+  vi.mocked(fetchMembership).mockResolvedValue({
+    membershipType: null,
+    broadcastAvailabilityCooldown: null,
+    maxItems: 25,
+  })
   vi.mocked(fetchCatalogQuestions).mockResolvedValue([])
   vi.mocked(updateCatalog).mockResolvedValue(mockCatalog)
   vi.mocked(updateItem).mockImplementation(async (itemId, patch) => ({
@@ -974,5 +983,104 @@ describe('CatalogPage catalog image', () => {
         screen.queryByText('Ya tienes ubicación. ¿Quieres que te encuentren en el mapa?'),
       ).not.toBeInTheDocument()
     })
+  })
+})
+
+/*
+  The item cap stopped being a constant: it is per-account, behind
+  `GET /membership`, and a redeemed promo code raises it. The thing worth pinning
+  is not the arithmetic but that **no number is ever invented** — the old
+  hardcoded 25 would be confidently wrong for exactly the sellers who redeemed.
+*/
+describe('CatalogPage — the account item cap', () => {
+  /*
+    Queried as exact strings rather than a /artículos/ regex: the "Agregar
+    artículo" button sits beside this line and matches any loose pattern.
+  */
+
+  it('shows the count over the cap the server reported', async () => {
+    renderPage()
+
+    expect(await screen.findByText('Bolsa tejida')).toBeInTheDocument()
+    expect(await screen.findByText('2 / 25 artículos')).toBeInTheDocument()
+  })
+
+  it('shows a promoted seller their raised cap, with no further work', async () => {
+    vi.mocked(fetchMembership).mockResolvedValue({
+      membershipType: 'early-tester',
+      broadcastAvailabilityCooldown: null,
+      maxItems: 75,
+    })
+    renderPage()
+
+    expect(await screen.findByText('Bolsa tejida')).toBeInTheDocument()
+    expect(await screen.findByText('2 / 75 artículos')).toBeInTheDocument()
+    expect(screen.getByText('Quedan 73 de 75 casillas')).toBeInTheDocument()
+  })
+
+  it('renders a cap below the old 25 as the server sent it', async () => {
+    // `maxItems` is the authority: never clamped, never raised to meet 25.
+    vi.mocked(fetchMembership).mockResolvedValue({
+      membershipType: null,
+      broadcastAvailabilityCooldown: null,
+      maxItems: 3,
+    })
+    renderPage()
+
+    expect(await screen.findByText('Bolsa tejida')).toBeInTheDocument()
+    expect(await screen.findByText('2 / 3 artículos')).toBeInTheDocument()
+  })
+
+  it('never guesses a denominator while the membership is still loading', async () => {
+    // The one bug a hardcoded fallback guarantees. A bare count is correct here;
+    // "2 / 25" would be a claim the client is not entitled to make.
+    vi.mocked(fetchMembership).mockReturnValue(new Promise(() => {}))
+    renderPage()
+
+    expect(await screen.findByText('Bolsa tejida')).toBeInTheDocument()
+    expect(screen.getByText('2 artículos')).toBeInTheDocument()
+    expect(screen.queryByText('2 / 25 artículos')).not.toBeInTheDocument()
+    expect(screen.queryByText(/casillas/)).not.toBeInTheDocument()
+  })
+
+  it('offers no free slot and no cap line when the membership read fails', async () => {
+    // A courtesy on a screen whose job is editing a catalog: an unreachable
+    // membership must degrade to a missing counter, never to an error over the
+    // whole editor.
+    vi.mocked(fetchMembership).mockRejectedValue(new Error('Network down'))
+    renderPage()
+
+    expect(await screen.findByText('Bolsa tejida')).toBeInTheDocument()
+    expect(screen.queryByText(/casillas/)).not.toBeInTheDocument()
+    expect(screen.queryByText(/llegó al máximo/)).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /agregar artículo/i })).toBeEnabled()
+  })
+
+  it('explains the cap instead of silently refusing, once it is reached', async () => {
+    vi.mocked(fetchMembership).mockResolvedValue({
+      membershipType: null,
+      broadcastAvailabilityCooldown: null,
+      maxItems: 2,
+    })
+    renderPage()
+
+    expect(await screen.findByText('Bolsa tejida')).toBeInTheDocument()
+    expect(
+      await screen.findByText('Tu catálogo llegó al máximo de 2 artículos. Elimina alguno para agregar más.'),
+    ).toBeInTheDocument()
+    // No free slots to invite them into.
+    expect(screen.queryByText('Casilla libre')).not.toBeInTheDocument()
+  })
+
+  it('caps the free-slot rows at four however much room is left', async () => {
+    vi.mocked(fetchMembership).mockResolvedValue({
+      membershipType: null,
+      broadcastAvailabilityCooldown: null,
+      maxItems: 75,
+    })
+    renderPage()
+
+    expect(await screen.findByText('Bolsa tejida')).toBeInTheDocument()
+    await waitFor(() => expect(screen.getAllByText('Casilla libre')).toHaveLength(4))
   })
 })
