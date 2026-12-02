@@ -6,6 +6,7 @@ import { useAuth } from '@/sections/auth/useAuth'
 import { uploadProfileImage } from '@/sections/auth/actions/uploadProfileImage'
 import { ImageUploadField } from '@/components/ImageUploadField'
 import { EditProfileScreen } from './components/EditProfileScreen'
+import { RedeemPromoCard } from './components/RedeemPromoCard'
 
 export function ProfilePage() {
   const { profile, updateProfile, logout } = useAuth()
@@ -71,6 +72,15 @@ export function ProfilePage() {
           <dd>{profile.profileDescription || '—'}</dd>
         </div>
       </dl>
+
+      {/*
+        The redeem screen lives here rather than on a route of its own: this is
+        already the account screen and it is in the bottom nav, and a code is
+        handed to a seller in person — they are *told* where to type it — so
+        discoverability is not what this needs. A `/promo` route is the right
+        call only the day the studio wants a link it can send.
+      */}
+      <RedeemPromoCard />
 
       <Button variant="outline" className="text-destructive" onClick={handleLogout}>
         <LogOut size={16} />

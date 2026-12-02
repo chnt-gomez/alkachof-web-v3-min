@@ -166,8 +166,9 @@ could not log in). `src/lib/cookies.ts` owns that format and nothing else.
   logout — it says nothing about who was signed in — and unlike `setTokens` its
   write failure is swallowed.
 
-**Shipped:** `/profile` and the owner's catalog and its items, plus persistence
-across reloads. See `blueprint.LocalCaching.md` and
+**Shipped:** `/profile`, the owner's catalog and its items, and the account's
+membership (the item cap — see *The catalog item cap* below), plus persistence
+across reloads for the first of those. See `blueprint.LocalCaching.md` and
 `blueprint.CachePersistence.md`.
 
 `AuthProvider` backs `profile` with a query but its `AuthState` is unchanged, so
@@ -522,19 +523,89 @@ The API leaves **finished** orders (`DELIVERED`/`REJECTED`/`RETURNED` for produc
 
 The client **never** applies the archive rule itself — the server owns it, in `api/util/orderFeedQuery.js`, and no copy of it exists here or should. Read the API if you need to know what counts as archived. Full contract: `followup.OrdersFeedPagination.md`.
 
-### The catalog item cap
+### The catalog item cap (per-account, and promotional codes)
 
-A catalog holds at most **25 items**, products and services together.
+A catalog holds a capped number of items, products and services **together** —
+25 by default, 75 for a seller who redeemed a promotional code. Frontend guide:
+`docs.PromoCodes.frontend.md`; wire contract: `followup.PromoCodesApi.md` in
+`alkachof-api`. Note the guide's opening claims about this repo (no react-query,
+a `src/mocks/` layer behind `IS_DEV_STAGE`) describe an **older** client and are
+wrong; its §4 code sample predates `EditCatalogContext` becoming a cache
+adapter. Everything else in it holds.
 
-- **`src/lib/catalogLimits.ts` mirrors the API's `CONSTANTS.CATALOG.MAX_ITEMS`**
-  (hoisted there as `MAX_CATALOG_ITEMS`). Keep the two in step — same
-  arrangement as `imagePresets.ts`.
+- **The cap is not a constant and must never be hardcoded.** It comes from
+  `GET /membership`'s `maxItems`, through `useMembership()`
+  (`src/sections/auth/hooks/`). `src/lib/catalogLimits.ts` no longer exports a
+  number — only `remainingCatalogSlots(count, limit)` — and that deletion is the
+  point: a literal 25 would be confidently wrong for exactly the sellers who
+  redeemed a code. `maxItems` can also be **lower** than 25, so never clamp it
+  or `Math.max` it with anything.
+- **`itemLimit: null` means "not known yet" and must not collapse to a number.**
+  `EditCatalogContext` exposes `itemLimit` and `isAtItemLimit`; while it loads,
+  `ProductGrid` shows a bare count with no denominator and offers no free slots.
+  The membership is deliberately **not** folded into the editor's `isLoading` or
+  `error`: the counter is a courtesy, so an unreachable membership degrades to a
+  missing number, never to a spinner or an error over the whole editor.
 - **The server is what enforces it**: `catalogService.createItem` refuses the
-  26th item. Everything in the client is courtesy — `remainingCatalogSlots`
-  exists so a seller is told what fits *before* they pick, rather than after.
-- `ProductGrid` spends it twice: the "Casilla libre" rows (up to four) and the
-  *"Quedan N de 25 casillas"* line, plus a sentence at the cap telling the
-  seller to delete something.
+  item past the cap with **403 `"Max items reached"`**, which
+  `catalog/actions/createItem.ts` maps to *"Alcanzaste el límite de artículos de
+  tu cuenta."* — keyed off the status, never the message. The sentence names no
+  number, because this action does not know the account's.
+- `ProductGrid` spends the cap three ways: the *"N / 25 artículos"* heading, the
+  "Casilla libre" rows (up to four), and the *"Quedan N de 25 casillas"* line —
+  every one of those numbers from the server — plus a sentence at the cap telling
+  the seller to delete something.
+- **The membership entry is cached and never persisted.** `queryKeys.membership()`
+  is account-scoped and changed by exactly one thing this client does, so the
+  `queryClient.ts` defaults are right; it stays out of `PERSISTED_KEYS` for the
+  same reason the owner's own catalog does — nothing gates it, so an allowance
+  changed server-side would render here forever.
+
+#### Redeeming a code (`/profile`)
+
+`RedeemPromoCard` (`src/sections/profile/components/`) is a card on **Mi perfil**,
+not a route: a code is handed to a seller in person, so they are *told* where to
+type it. A `/promo` route is the move the day the studio wants a sendable link.
+
+- **`code` is a string of 8 digits, `type="text"` with `inputMode="numeric"`.** A
+  leading zero is significant, and `type="number"` would eat it.
+- **`redeemPromoCode` returns a discriminated union, not a throw** — six expected
+  outcomes that each want different copy and a different answer to "can they
+  retry?". All Spanish is keyed off `reason`. The one exception is the success
+  message: `effectDescription` is authored per promotion **server-side** and is
+  rendered verbatim, so wording can be fixed without a deploy. Never switch on
+  `effectCode` to write our own.
+- **`CONFLICT_REASONS` is the one fragile line**: three outcomes share 409 and
+  only the English `message` tells them apart. It is contained in that action so
+  a machine-readable `reason` in the error body changes nothing else — do not
+  spread those strings into components. An unrecognised 409 reads as `claimed`,
+  never `alreadyApplied`, which would claim a benefit the seller lacks.
+- **`alreadyApplied` is good news and is styled as such** (`role="status"`, not
+  `role="alert"`). The seller did nothing wrong and already holds what they were
+  promised; a red box there reads as a bug in the product.
+- **A rejected code is never consumed** — every server check runs before the code
+  is marked claimed — so the field is cleared only for `claimed`, `retired` and
+  `alreadyApplied`, and no copy may imply they burned it.
+- **The length check runs client-side before the request, and that is not a
+  nicety.** The endpoint is rate-limited on **failures**, 10 per 15 minutes,
+  shared with `/login`, `/refresh`, `/reset` and `/phone/verify` — spending one on
+  a code we can see is malformed could lock the seller out of signing in. For the
+  same reason there is **no auto-submit** on the eighth keystroke. A 429 says
+  "más tarde", never "you are blocked": Mexican carriers run CGNAT, so a seller
+  can hit it through no fault of their own.
+- **After a success the card re-reads the membership itself** and writes it with
+  `setQueryData`. This is the one place in the app that needs a second request
+  for a mutation's result — `POST /promo/redeem` deliberately does not answer
+  with the new cap — and it is still not an `invalidateQueries`. It does not reach
+  into the catalog context either; that tab reads the same cache entry.
+- **There is no way to check a code without redeeming it, and none should be
+  built.** Redeeming *is* the check: a lookup endpoint would be a free oracle for
+  guessing the code space. There is also no list of redeemed promos, no way to
+  revoke a benefit, no notification on redemption, and no admin composer for
+  minting — codes come from `alkachof-admin`, by hand, in person.
+- **`membershipType` drives nothing** and is never shown: `early-tester` is not a
+  label anyone has designed. `broadcastAvailabilityCooldown` rides the same
+  payload and the broadcast screen does not read it.
 
 ### Location-based catalog search (`src/sections/mapSearch/`)
 
